@@ -1,3 +1,5 @@
-from gitrisk.index import main
+import sys
 
-main()
+from gitrisk.cli import main
+
+sys.exit(main())

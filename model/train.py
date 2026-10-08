@@ -13,6 +13,8 @@ from sklearn.metrics import average_precision_score, confusion_matrix, f1_score,
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
+from gitrisk import MODELS_DIR
+
 FULL = [
     "days_since_divergence",
     "files_changed_1", "files_changed_2",
@@ -125,7 +127,7 @@ def write_report(path, train, test, results):
     return "\n".join(lines[-len(table) - 2:])
 
 
-def train(df, reports="reports", models="models"):
+def train(df, reports="reports", models=MODELS_DIR):
     os.makedirs(reports, exist_ok=True)
     os.makedirs(models, exist_ok=True)
     tr, te = time_split(df)
@@ -158,7 +160,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description="Train and compare conflict models.")
     p.add_argument("features")
     p.add_argument("--reports", default="reports")
-    p.add_argument("--models", default="models")
+    p.add_argument("--models", default=str(MODELS_DIR))
     a = p.parse_args(argv)
     train(load(a.features), a.reports, a.models)
 

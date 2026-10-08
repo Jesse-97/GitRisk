@@ -6,22 +6,19 @@ sys.path.insert(0, str(ROOT))
 
 import os
 
-import joblib
 import pandas as pd
 import streamlit as st
 
-from dashboard.logic import (build_history, default_base, file_table, hotspots, last_changed_by, list_branches,
-                             load_index, radar, recommendations, score)
+import gitrisk
+from dashboard.logic import (build_history, choose_base, file_table, hotspots, last_changed_by, list_branches,
+                             load_index, radar, recommendations, repo_from_argv, score)
 from features.build import GitError, compute_pair_features, resolve
-from gitrisk.index import index_dir, index_repo
-from miner.replay import ReplayError, git, git_dir, merge_base, replay
+from gitrisk.index import index_dir, index_repo, indexed_sha, resolve_index_rev
+from miner.replay import ReplayError, git_dir, merge_base, replay
 from model.train import time_split
 
-FILES = {
-    "full": ROOT / "models/lgbm_full.joblib",
-    "early": ROOT / "models/lgbm_early.joblib",
-    "features": ROOT / "data/features.parquet",
-}
+EVAL_FEATURES = ROOT / "data/features.parquet"
+REPORTS = ROOT / "reports"
 DEFAULT_REPO = "repos/git.git"
 GIT_ERRORS = (GitError, ReplayError, ValueError, OSError)
 RATE = {"rate": st.column_config.NumberColumn(format="%.2f")}
@@ -32,11 +29,12 @@ st.set_page_config(page_title="Merge conflict risk", layout="wide")
 
 @st.cache_resource
 def load_models():
-    missing = [str(p.relative_to(ROOT)) for p in FILES.values() if not p.exists()]
-    if missing:
-        return None, missing
-    return dict(full=joblib.load(FILES["full"]), early=joblib.load(FILES["early"]),
-                features=pd.read_parquet(FILES["features"])), []
+    try:
+        models = gitrisk.load_models()
+    except OSError as e:
+        return None, str(e)
+    models["features"] = pd.read_parquet(EVAL_FEATURES) if EVAL_FEATURES.exists() else None
+    return models, None
 
 
 @st.cache_resource
@@ -66,10 +64,10 @@ st.title("Merge conflict risk")
 st.caption("Risk scores are model ranking scores between 0 and 1, not calibrated probabilities. "
            "Base = side 1 (merged into), head = side 2 (incoming).")
 if missing:
-    st.error(f"Missing files: {', '.join(missing)}. Run features.build and model.train first.")
+    st.error(f"Could not load the bundled models from {gitrisk.MODELS_DIR}: {missing}")
     st.stop()
 
-st.session_state.setdefault("repo", DEFAULT_REPO)
+st.session_state.setdefault("repo", repo_from_argv(sys.argv[1:]) or DEFAULT_REPO)
 
 # Sidebar: repo + index
 st.sidebar.header("Repository")
@@ -87,15 +85,16 @@ if gd:
     if meta:
         st.sidebar.success(f"Indexed {meta['indexed_at'][:10]}: {meta['rows']} merges, "
                            f"{meta['conflicts']} conflicts (limit {meta['limit']})")
-        current = git(gd, "rev-parse", "HEAD").stdout.strip()
-        if current and current != meta["head"]:
-            st.sidebar.caption(f"HEAD moved since indexing ({meta['head'][:10]} → {current[:10]}); "
-                               "re-index to refresh history.")
+        rev, current = resolve_index_rev(gd)
+        if current and current != indexed_sha(meta):
+            st.sidebar.caption(f"{rev} moved since indexing ({indexed_sha(meta)[:10]} → {current[:10]}); "
+                               "index again to add the new merges.")
         if meta["rows"] == 0:
             st.sidebar.warning("Index has no qualifying merges: history features are 0 for this repo.")
     else:
         st.sidebar.warning("Not indexed: history features are 0 for this repo.")
     limit = st.sidebar.number_input("Merges to index", min_value=10, max_value=20000, value=500, step=50)
+    rebuild = st.sidebar.checkbox("Rebuild from scratch", value=False)
     if st.sidebar.button("Index repo"):
         bar = st.sidebar.progress(0.0, text="Starting")
         stages = {"replay": (0.0, "Replaying merges"), "features": (0.5, "Computing features")}
@@ -105,7 +104,7 @@ if gd:
             bar.progress(min(1.0, start + 0.5 * done / max(total, 1)), text=f"{label} {done}/{total}")
 
         try:
-            index_repo(repo_path(st.session_state.repo), int(limit), progress=on_progress)
+            index_repo(repo_path(st.session_state.repo), int(limit), progress=on_progress, reindex=rebuild)
             st.rerun()
         except GIT_ERRORS as e:
             st.sidebar.error(f"Indexing failed: {e}")
@@ -115,8 +114,15 @@ if gd:
     except GIT_ERRORS as e:
         st.sidebar.error(f"Could not list branches: {e}")
 
+base_note = None
+if gd and refs:
+    try:
+        base0, base_note = choose_base(gd, refs)
+    except GIT_ERRORS:
+        base0 = names[0]
+else:
+    base0 = ""
 if st.session_state.get("repo_gd") != gd:
-    base0 = default_base(names)
     st.session_state.update(repo_gd=gd, base=base0, head=next((n for n in names if n != base0), base0),
                             radar_base=base0, result=None, example=None, radar=None)
 
@@ -158,6 +164,8 @@ with tab_radar:
         st.info("Choose a git repository with branches in the sidebar.")
     else:
         rb = st.selectbox("Base branch", names, key="radar_base")
+        if base_note and rb == base0:
+            st.caption(base_note)
         refs_key = tuple((r["name"], r["sha"]) for r in refs)
         key = (gd, rb, refs_key, version)
         if st.button("Scan branches"):
@@ -213,6 +221,8 @@ with tab_predict:
             b2.selectbox("Head ref (side 2, incoming)", options_with([st.session_state.head]),
                          key="head", accept_new_options=True)
             submitted = st.form_submit_button("Predict")
+        if base_note and st.session_state.base == base0:
+            st.caption(base_note)
 
         if submitted:
             with st.spinner("Running git diff, log and merge-tree..."):
@@ -248,10 +258,12 @@ with tab_predict:
             st.subheader("Overlap files")
             st.dataframe(r["table"], hide_index=True, width="stretch", column_config=RATE)
 
-_, test = time_split(models["features"])
-test = test.assign(early=score(models["early"], test), full=score(models["full"], test))
+test = None
+if models["features"] is not None:
+    _, test = time_split(models["features"])
+    test = test.assign(early=score(models["early"], test), full=score(models["full"], test))
 
-with tab_test:
+def held_out(test):
     st.caption(f"git/git evaluation set: newest 20% of merges by commit_date ({len(test)} merges), never seen "
                "in training. Scores come from stored features.")
     ordered = test.sort_values("commit_date", ascending=False)
@@ -270,12 +282,22 @@ with tab_test:
         columns={"conflicted": "actual conflict", "early": "early risk score", "full": "full risk score"}),
         hide_index=True, width="stretch", column_config=SCORES)
 
+
+with tab_test:
+    if test is None:
+        st.info(f"Evaluation data not found ({EVAL_FEATURES}); this tab needs the project checkout.")
+    else:
+        held_out(test)
+
 with tab_results:
-    st.caption("Model evaluation on git/git (time split).")
-    st.markdown((ROOT / "reports/metrics.md").read_text(encoding="utf-8"))
-    i1, i2 = st.columns(2)
-    i1.image(str(ROOT / "reports/importance_lgbm_full.png"))
-    i2.image(str(ROOT / "reports/importance_lgbm_early.png"))
+    if not (REPORTS / "metrics.md").exists():
+        st.info(f"Reports not found ({REPORTS}); this tab needs the project checkout.")
+    else:
+        st.caption("Model evaluation on git/git (time split).")
+        st.markdown((REPORTS / "metrics.md").read_text(encoding="utf-8"))
+        i1, i2 = st.columns(2)
+        i1.image(str(REPORTS / "importance_lgbm_full.png"))
+        i2.image(str(REPORTS / "importance_lgbm_early.png"))
 
 with tab_hot:
     if not history:

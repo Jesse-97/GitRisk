@@ -88,10 +88,12 @@ def _replay_one(repo, m):
                 conflicted=conflicted, conflicted_files=files)
 
 
-def mine(repo, limit=3000, rev="HEAD", every=200, workers=8, progress=None):
+def mine(repo, limit=3000, rev="HEAD", every=200, workers=8, progress=None, exclude=(), quiet=False):
+    say = (lambda *a, **k: None) if quiet else print
     name = repo_name(repo)
     merges, skipped = list_merges(repo, rev, limit)
-    print(f"{len(merges)} merges to replay, {skipped} PR merges skipped", flush=True)
+    merges = [m for m in merges if m["merge_sha"] not in exclude]
+    say(f"{len(merges)} merges to replay, {skipped} PR merges skipped", flush=True)
     results, errors, conflicts = {}, Counter(), 0
     start = time.time()
     with ThreadPoolExecutor(max_workers=workers) as ex:
@@ -107,9 +109,9 @@ def mine(repo, limit=3000, rev="HEAD", every=200, workers=8, progress=None):
             if progress:
                 progress(n, len(merges))
             if n % every == 0 or n == len(merges):
-                print(f"{n}/{len(merges)} merges, {conflicts} conflicts, "
-                      f"{sum(errors.values())} errors, {time.time() - start:.0f}s", flush=True)
-    print("errors by exit code:", dict(errors) if errors else "none", flush=True)
+                say(f"{n}/{len(merges)} merges, {conflicts} conflicts, "
+                    f"{sum(errors.values())} errors, {time.time() - start:.0f}s", flush=True)
+    say("errors by exit code:", dict(errors) if errors else "none", flush=True)
     rows = [dict(repo=name, **m, **results[i]) for i, m in enumerate(merges) if i in results]
     df = pd.DataFrame(rows, columns=COLUMNS)
     for c in ("author_date", "commit_date"):
@@ -117,6 +119,7 @@ def mine(repo, limit=3000, rev="HEAD", every=200, workers=8, progress=None):
     df["conflicted"] = df["conflicted"].astype(bool)
     df = df.sort_values("commit_date", ignore_index=True)
     df.attrs["skipped_pr"] = skipped
+    df.attrs["errors"] = dict(errors)
     return df
 
 

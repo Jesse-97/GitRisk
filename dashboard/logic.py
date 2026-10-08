@@ -1,11 +1,10 @@
-import json
-import os
+import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import pandas as pd
 
 from features.build import GitError, compute_pair_features, resolve, run, update_history
-from gitrisk.index import index_dir
+from gitrisk.index import index_dir, load_saved
 from miner.replay import ReplayError, git, replay
 
 COLS = ["file", "past_conflicts", "past_overlaps", "rate"]
@@ -16,13 +15,14 @@ BASE_PREFERENCE = ["main", "master", "origin/main", "origin/master"]
 
 
 def load_index(gd):
-    out = index_dir(gd)
-    meta_path = os.path.join(out, "meta.json")
-    if not os.path.exists(meta_path):
-        return None, None
-    with open(meta_path, encoding="utf-8") as f:
-        meta = json.load(f)
-    return meta, pd.read_parquet(os.path.join(out, "features.parquet"))
+    meta, _, features = load_saved(index_dir(gd))
+    return meta, features
+
+
+def repo_from_argv(argv):
+    p = argparse.ArgumentParser(add_help=False)
+    p.add_argument("--repo")
+    return p.parse_known_args(argv)[0].repo
 
 
 def list_branches(gd):
@@ -41,6 +41,18 @@ def list_branches(gd):
 
 def default_base(names):
     return next((b for b in BASE_PREFERENCE if b in names), names[0] if names else "")
+
+
+def choose_base(gd, refs):
+    names = {r["name"] for r in refs}
+    local = next((b for b in ("main", "master") if b in names), None)
+    if local and f"origin/{local}" in names:
+        behind = int(run(gd, "rev-list", "--count", f"{local}..origin/{local}").strip() or 0)
+        if behind:
+            s = "" if behind == 1 else "s"
+            return (f"origin/{local}", f"Local {local} is {behind} commit{s} behind origin; "
+                                       f"comparing against origin/{local}. Pull to update.")
+    return default_base([r["name"] for r in refs]), None
 
 
 def is_base_copy(r, base_ref):

@@ -137,7 +137,7 @@ def add_history_features(df):
     return df.join(pd.DataFrame.from_dict(feats, orient="index", columns=HIST_COLUMNS))
 
 
-def build(merges, repo, workers=8, every=200, progress=None):
+def build(merges, repo, workers=8, every=200, progress=None, quiet=False):
     rows, failed, start = {}, 0, time.time()
     with ThreadPoolExecutor(max_workers=workers) as ex:
         futs = {ex.submit(compute_pair_features, repo, r.parent1, r.parent2, None,
@@ -151,7 +151,7 @@ def build(merges, repo, workers=8, every=200, progress=None):
                 failed += 1
             if progress:
                 progress(n, len(futs))
-            if n % every == 0 or n == len(futs):
+            if not quiet and (n % every == 0 or n == len(futs)):
                 print(f"{n}/{len(futs)} merges, {failed} failed, {time.time() - start:.0f}s", flush=True)
     feats = pd.DataFrame.from_dict(rows, orient="index", columns=PAIR_COLUMNS)
     return add_history_features(merges.join(feats, how="inner"))
