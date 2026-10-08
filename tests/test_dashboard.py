@@ -102,6 +102,16 @@ def test_list_branches_and_default_base(radar_repo):
     deduped = {d["branch"]: d["aliases"] for d in dedupe(refs, "main")}
     assert deduped["risky"] == ["origin/risky"]
     assert "origin/risky" not in deduped
+    assert "origin/main" not in deduped
+    by_remote = {d["branch"] for d in dedupe(refs, "origin/main")}
+    assert "main" not in by_remote and "origin/main" not in by_remote
+
+
+def test_diverged_base_copy_is_kept(radar_repo):
+    run(radar_repo, "checkout", "-q", "main")
+    commit_file(radar_repo, "local.txt", "l\n", "local only")
+    refs = list_branches(str(radar_repo / ".git"))
+    assert "origin/main" in {d["branch"] for d in dedupe(refs, "main")}
 
 
 def test_radar(radar_repo):
@@ -116,6 +126,7 @@ def test_radar(radar_repo):
     assert list(table.columns[:3]) == ["branch", "status", "early risk score"]
     assert "origin/main" not in " ".join(table["branch"])
     assert any("origin/merged" in n for n in nothing)
+    assert not any("origin/main" in n for n in nothing)
     assert [b for b, _ in errors] == ["origin/orphan"]
     assert truncated == 0
 

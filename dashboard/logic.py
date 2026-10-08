@@ -33,7 +33,9 @@ def list_branches(gd):
         full, name, sha, symref = line.split("\0")
         if symref or full.endswith("/HEAD"):
             continue
-        refs.append(dict(name=name, sha=sha, local=full.startswith("refs/heads/")))
+        local = full.startswith("refs/heads/")
+        short = name if local else full.removeprefix("refs/remotes/").split("/", 1)[-1]
+        refs.append(dict(name=name, sha=sha, local=local, short=short))
     return refs
 
 
@@ -41,10 +43,15 @@ def default_base(names):
     return next((b for b in BASE_PREFERENCE if b in names), names[0] if names else "")
 
 
+def is_base_copy(r, base_ref):
+    return base_ref is not None and r["short"] == base_ref["short"] and r["sha"] == base_ref["sha"]
+
+
 def dedupe(refs, base):
+    base_ref = next((r for r in refs if r["name"] == base), None)
     groups = {}
     for r in refs:
-        if r["name"] != base:
+        if r["name"] != base and not is_base_copy(r, base_ref):
             groups.setdefault(r["sha"], []).append(r)
     out = []
     for sha, rs in groups.items():
