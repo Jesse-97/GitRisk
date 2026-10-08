@@ -1,0 +1,105 @@
+import argparse
+import logging
+import os
+import subprocess
+import time
+from collections import Counter
+
+import pandas as pd
+
+log = logging.getLogger(__name__)
+
+PR_PREFIX = "Merge pull request"
+
+
+class ReplayError(Exception):
+    def __init__(self, code, stderr):
+        super().__init__(f"exit {code}: {stderr.strip()}")
+        self.code = code
+
+
+def git(repo, *args):
+    return subprocess.run(
+        ["git", "-c", "core.quotePath=false", "--git-dir", repo, *args],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+
+
+def list_merges(repo, rev="HEAD", limit=3000):
+    res = git(repo, "log", rev, "--min-parents=2", "--max-parents=2", "--date-order",
+              "--format=%H%x00%P%x00%aI%x00%cI%x00%s")
+    if res.returncode != 0:
+        raise ReplayError(res.returncode, res.stderr)
+    merges = []
+    for line in res.stdout.splitlines():
+        sha, parents, author_date, commit_date, subject = line.split("\0", 4)
+        if subject.startswith(PR_PREFIX):
+            continue
+        p1, p2 = parents.split()
+        merges.append(dict(merge_sha=sha, parent1=p1, parent2=p2, author_date=author_date,
+                           commit_date=commit_date, subject=subject))
+        if len(merges) >= limit:
+            break
+    return merges
+
+
+def merge_base(repo, p1, p2):
+    res = git(repo, "merge-base", p1, p2)
+    return res.stdout.split()[0] if res.returncode == 0 and res.stdout.strip() else None
+
+
+def replay(repo, p1, p2):
+    res = git(repo, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", p1, p2)
+    if res.returncode == 0:
+        return False, []
+    if res.returncode == 1:
+        return True, sorted({f for f in res.stdout.split("\0")[1:] if f})
+    raise ReplayError(res.returncode, res.stderr)
+
+
+def mine(repo, limit=3000, rev="HEAD", every=200):
+    path = os.path.normpath(os.path.abspath(repo))
+    if os.path.basename(path) == ".git":
+        path = os.path.dirname(path)
+    name = os.path.basename(path).removesuffix(".git")
+    merges = list_merges(repo, rev, limit)
+    rows, errors = [], Counter()
+    start = time.time()
+    for i, m in enumerate(merges, 1):
+        try:
+            conflicted, files = replay(repo, m["parent1"], m["parent2"])
+        except ReplayError as e:
+            log.warning("skip %s: %s", m["merge_sha"], e)
+            errors[e.code] += 1
+        else:
+            rows.append(dict(repo=name, **m, merge_base=merge_base(repo, m["parent1"], m["parent2"]),
+                             conflicted=conflicted, conflicted_files=files))
+        if i % every == 0 or i == len(merges):
+            print(f"{i}/{len(merges)} merges, {sum(r['conflicted'] for r in rows)} conflicts, "
+                  f"{sum(errors.values())} errors, {time.time() - start:.0f}s", flush=True)
+    print("errors by exit code:", dict(errors) if errors else "none", flush=True)
+    cols = ["repo", "merge_sha", "author_date", "commit_date", "subject", "parent1", "parent2",
+            "merge_base", "conflicted", "conflicted_files"]
+    df = pd.DataFrame(rows, columns=cols)
+    for c in ("author_date", "commit_date"):
+        df[c] = pd.to_datetime(df[c], utc=True)
+    df["conflicted"] = df["conflicted"].astype(bool)
+    return df.sort_values("commit_date", ignore_index=True)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Replay merges with git merge-tree to label conflicts.")
+    p.add_argument("repo")
+    p.add_argument("--limit", type=int, default=3000)
+    p.add_argument("--out", default="data/merges.parquet")
+    p.add_argument("--rev", default="HEAD")
+    a = p.parse_args(argv)
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
+    df = mine(a.repo, a.limit, a.rev)
+    os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
+    df.to_parquet(a.out, index=False)
+    print(f"wrote {len(df)} rows to {a.out}")
+
+
+if __name__ == "__main__":
+    main()
