@@ -3,7 +3,8 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from dashboard.logic import build_history, file_table, last_changed_by, recommendations
+from dashboard.logic import (build_history, dedupe, default_base, file_table, last_changed_by, list_branches,
+                             radar, recommendations)
 from gitutil import commit_file, head, init_repo, run
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,9 +52,77 @@ def test_last_changed_by(tmp_path):
     assert out == {"a.txt": "alice", "b.txt": "no changes since divergence"}
 
 
+class Stub:
+    def __init__(self, by_files):
+        self.by_files = by_files
+
+    def predict_proba(self, X):
+        p = X["files_changed_2"].map(self.by_files).to_numpy()
+        return pd.DataFrame({0: 1 - p, 1: p}).to_numpy()
+
+
+def bundle(by_files):
+    return {"model": Stub(by_files), "features": ["files_changed_2"]}
+
+
+def branch(r, name, file, text, start="main"):
+    run(r, "checkout", "-q", "-b", name, start)
+    commit_file(r, file, text, name)
+    run(r, "checkout", "-q", "main")
+
+
+@pytest.fixture
+def radar_repo(tmp_path):
+    r = init_repo(tmp_path / "radar")
+    commit_file(r, "a.txt", "base\n", "base")
+    branch(r, "conflicting", "a.txt", "theirs\n")
+    branch(r, "risky", "x.txt", "x\n")
+    run(r, "checkout", "-q", "risky")
+    commit_file(r, "y.txt", "y\n", "risky 2")
+    run(r, "checkout", "-q", "main")
+    branch(r, "calm", "c.txt", "c\n")
+    run(r, "branch", "merged")
+    run(r, "checkout", "-q", "--orphan", "orphan")
+    commit_file(r, "o.txt", "o\n", "orphan")
+    run(r, "checkout", "-q", "-f", "main")
+    commit_file(r, "a.txt", "ours\n", "main edit")
+    run(tmp_path, "clone", "-q", str(r), "clone")
+    c = tmp_path / "clone"
+    run(c, "branch", "-q", "--track", "risky", "origin/risky")
+    return c
+
+
+def test_list_branches_and_default_base(radar_repo):
+    refs = list_branches(str(radar_repo / ".git"))
+    names = [x["name"] for x in refs]
+    assert "origin/HEAD" not in names and "origin" not in names
+    assert {"main", "risky", "origin/main", "origin/risky", "origin/orphan"} <= set(names)
+    assert default_base(names) == "main"
+    assert default_base(["origin/master", "dev"]) == "origin/master"
+    deduped = {d["branch"]: d["aliases"] for d in dedupe(refs, "main")}
+    assert deduped["risky"] == ["origin/risky"]
+    assert "origin/risky" not in deduped
+
+
+def test_radar(radar_repo):
+    gd = str(radar_repo / ".git")
+    refs = list_branches(gd)
+    models = {"early": bundle({1: 0.2, 2: 0.7}), "full": bundle({1: 0.1, 2: 0.9})}
+    table, nothing, errors, truncated = radar(gd, "main", refs, {}, models, workers=2)
+    assert list(table["branch"]) == ["origin/conflicting", "risky", "origin/calm"]
+    assert list(table["status"]) == ["Conflict now", "At risk", "OK"]
+    assert table.loc[0, "conflicting files"] == "a.txt"
+    assert table.loc[1, "same commit as"] == "origin/risky"
+    assert list(table.columns[:3]) == ["branch", "status", "early risk score"]
+    assert "origin/main" not in " ".join(table["branch"])
+    assert any("origin/merged" in n for n in nothing)
+    assert [b for b, _ in errors] == ["origin/orphan"]
+    assert truncated == 0
+
+
 @pytest.mark.skipif(not (ROOT / "data/features.parquet").exists(), reason="needs mined data")
 def test_app_loads():
     from streamlit.testing.v1 import AppTest
     at = AppTest.from_file(str(ROOT / "dashboard/app.py"), default_timeout=120).run()
     assert not at.exception
-    assert [t.label for t in at.tabs] == ["Predict", "Held-out merges", "Results", "Hotspots"]
+    assert [t.label for t in at.tabs] == ["Branch radar", "Predict", "Held-out merges", "Results", "Hotspots"]

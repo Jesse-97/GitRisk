@@ -1,9 +1,106 @@
+import json
+import os
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
 import pandas as pd
 
-from features.build import update_history
-from miner.replay import git
+from features.build import GitError, compute_pair_features, resolve, run, update_history
+from gitrisk.index import index_dir
+from miner.replay import ReplayError, git, replay
 
 COLS = ["file", "past_conflicts", "past_overlaps", "rate"]
+STATUS_ORDER = ["Conflict now", "At risk", "OK"]
+RADAR_COLS = ["branch", "status", "early risk score", "ahead", "behind", "conflicting files",
+              "full risk score", "same commit as"]
+BASE_PREFERENCE = ["main", "master", "origin/main", "origin/master"]
+
+
+def load_index(gd):
+    out = index_dir(gd)
+    meta_path = os.path.join(out, "meta.json")
+    if not os.path.exists(meta_path):
+        return None, None
+    with open(meta_path, encoding="utf-8") as f:
+        meta = json.load(f)
+    return meta, pd.read_parquet(os.path.join(out, "features.parquet"))
+
+
+def list_branches(gd):
+    out = run(gd, "for-each-ref", "--sort=-committerdate",
+              "--format=%(refname)%00%(refname:short)%00%(objectname)%00%(symref)", "refs/heads", "refs/remotes")
+    refs = []
+    for line in out.splitlines():
+        full, name, sha, symref = line.split("\0")
+        if symref or full.endswith("/HEAD"):
+            continue
+        refs.append(dict(name=name, sha=sha, local=full.startswith("refs/heads/")))
+    return refs
+
+
+def default_base(names):
+    return next((b for b in BASE_PREFERENCE if b in names), names[0] if names else "")
+
+
+def dedupe(refs, base):
+    groups = {}
+    for r in refs:
+        if r["name"] != base:
+            groups.setdefault(r["sha"], []).append(r)
+    out = []
+    for sha, rs in groups.items():
+        primary = next((r for r in rs if r["local"]), rs[0])
+        out.append(dict(branch=primary["name"], sha=sha, aliases=[r["name"] for r in rs if r is not primary]))
+    return out
+
+
+def scan_branch(gd, base_sha, cand, history):
+    r = dict(branch=cand["branch"], aliases=cand["aliases"])
+    try:
+        behind, ahead = map(int, run(gd, "rev-list", "--left-right", "--count",
+                                     f"{base_sha}...{cand['sha']}").split())
+        r.update(ahead=ahead, behind=behind)
+        if ahead == 0:
+            return r
+        r["feats"] = compute_pair_features(gd, base_sha, cand["sha"], history)
+        r["conflicted"], r["files"] = replay(gd, base_sha, cand["sha"])
+    except (GitError, ReplayError, ValueError) as e:
+        r["error"] = str(e)
+    return r
+
+
+def status(conflicted, early):
+    return "Conflict now" if conflicted else "At risk" if early >= 0.5 else "OK"
+
+
+def radar(gd, base, refs, history, bundles, cap=50, workers=8, progress=None):
+    base_sha = resolve(gd, base)[0]
+    cands = dedupe(refs, base)
+    truncated = max(0, len(cands) - cap)
+    cands = cands[:cap]
+    results = []
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        futs = [ex.submit(scan_branch, gd, base_sha, c, history) for c in cands]
+        for n, fut in enumerate(as_completed(futs), 1):
+            results.append(fut.result())
+            if progress:
+                progress(n, len(futs))
+    errors = [(r["branch"], r["error"]) for r in results if "error" in r]
+    nothing = sorted(", ".join([r["branch"], *r["aliases"]]) for r in results
+                     if "error" not in r and r["ahead"] == 0)
+    scored = [r for r in results if "feats" in r]
+    table = pd.DataFrame(columns=RADAR_COLS)
+    if scored:
+        early = score(bundles["early"], [r["feats"] for r in scored])
+        full = score(bundles["full"], [r["feats"] for r in scored])
+        table = pd.DataFrame([{
+            "branch": r["branch"], "status": status(r["conflicted"], e), "early risk score": e,
+            "ahead": r["ahead"], "behind": r["behind"], "conflicting files": ", ".join(r["files"]),
+            "full risk score": f, "same commit as": ", ".join(r["aliases"]),
+        } for r, e, f in zip(scored, early, full)], columns=RADAR_COLS)
+        table["status"] = pd.Categorical(table["status"], STATUS_ORDER, ordered=True)
+        table = table.sort_values(["status", "early risk score"], ascending=[True, False], ignore_index=True)
+        table["status"] = table["status"].astype(str)
+    return table, nothing, errors, truncated
 
 
 def build_history(merges, before=None):

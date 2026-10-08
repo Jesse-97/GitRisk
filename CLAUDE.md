@@ -3,7 +3,8 @@ Goal: given two branch tips (base, head), predict P(merge conflicts) and list ri
 Stack: Python 3.11, GitPython/subprocess git, pandas, scikit-learn, LightGBM, networkx, Streamlit.
 Labels: replay each historical merge commit's two parents with `git merge-tree --write-tree`; nonzero exit = conflict.
 Data: primary repo git/git (bare clone), cap at most recent 3000 merges. Secondary: pallets/flask.
-Only use merges with exactly 2 parents. Skip merges whose subject starts with "Merge pull request".
+Only use merges with exactly 2 parents. Skip GitHub PR merges (forced clean): subject starts with "Merge pull request" OR ends with `(#N)`.
+Index: `python -m gitrisk index <path>` (bare or normal clone) writes `<git-dir>/gitrisk/{merges.parquet, features.parquet, meta.json}`. A repo with no qualifying merges gets an empty index (rows=0; history features are 0). Resolve repo paths with `miner.replay.git_dir` before any git call.
 merge-tree exit code 1 = conflict, 0 = clean, anything else = error (log and skip, don't label).
 Merge date = commit_date (committer date, UTC). Ordering, train/test split and history features use commit_date; author_date is kept but not used for splits.
 Sides: side 1 = the branch being merged INTO (p1, dashboard "base"); side 2 = the incoming branch (p2, dashboard "head"). Features are side-specific (`*_1`, `*_2`), so the dashboard must keep this mapping.

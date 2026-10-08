@@ -10,9 +10,14 @@ from datetime import datetime
 
 import pandas as pd
 
-from miner.replay import git, merge_base
+from miner.replay import git, git_dir, merge_base
 
 log = logging.getLogger(__name__)
+
+SIDE_COLUMNS = ["files_changed", "lines_added", "lines_deleted", "commits", "authors"]
+PAIR_COLUMNS = (["days_since_divergence"] + [f"{c}_{i}" for i in (1, 2) for c in SIDE_COLUMNS]
+                + ["overlap_files", "n_overlap_files", "n_overlap_dirs", "min_hunk_distance", "n_overlapping_hunks"])
+HIST_COLUMNS = ["hist_max_past_conflicts", "hist_sum_past_conflicts", "hist_max_conflict_rate"]
 
 HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -129,10 +134,10 @@ def add_history_features(df):
             feats[i] = history_features(r.overlap_files, history)
         for _, r in g.iterrows():
             update_history(history, r.overlap_files, r.conflicted_files)
-    return df.join(pd.DataFrame.from_dict(feats, orient="index"))
+    return df.join(pd.DataFrame.from_dict(feats, orient="index", columns=HIST_COLUMNS))
 
 
-def build(merges, repo, workers=8, every=200):
+def build(merges, repo, workers=8, every=200, progress=None):
     rows, failed, start = {}, 0, time.time()
     with ThreadPoolExecutor(max_workers=workers) as ex:
         futs = {ex.submit(compute_pair_features, repo, r.parent1, r.parent2, None,
@@ -144,9 +149,11 @@ def build(merges, repo, workers=8, every=200):
             except (GitError, ValueError) as e:
                 log.warning("skip %s: %s", merges.at[futs[fut], "merge_sha"], e)
                 failed += 1
+            if progress:
+                progress(n, len(futs))
             if n % every == 0 or n == len(futs):
                 print(f"{n}/{len(futs)} merges, {failed} failed, {time.time() - start:.0f}s", flush=True)
-    feats = pd.DataFrame.from_dict(rows, orient="index")
+    feats = pd.DataFrame.from_dict(rows, orient="index", columns=PAIR_COLUMNS)
     return add_history_features(merges.join(feats, how="inner"))
 
 
@@ -158,7 +165,7 @@ def main(argv=None):
     p.add_argument("--workers", type=int, default=8)
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
-    df = build(pd.read_parquet(a.merges), a.repo, a.workers)
+    df = build(pd.read_parquet(a.merges), git_dir(a.repo), a.workers)
     df.to_parquet(a.out, index=False)
     print(f"wrote {len(df)} rows to {a.out}")
 
