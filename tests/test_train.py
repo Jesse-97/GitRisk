@@ -1,3 +1,5 @@
+import json
+
 import joblib
 import numpy as np
 import pandas as pd
@@ -46,6 +48,9 @@ def test_train_outputs(tmp_path):
     rows = [l for l in (tmp_path / "reports" / "metrics.md").read_text().splitlines()
             if l.startswith(("| rule", "| logreg", "| lgbm"))]
     assert len(rows) == 5
+    metrics = json.loads((tmp_path / "models" / "metrics.json").read_text())
+    assert metrics["test"]["merges"] == 40 and set(metrics["models"]) == set(results)
+    assert set(metrics["models"]["lgbm_early"]) == {"PR-AUC", "precision", "recall", "F1"}
     for name, cols in (("lgbm_full", FULL), ("lgbm_early", EARLY)):
         saved = joblib.load(tmp_path / "models" / f"{name}.joblib")
         assert saved["features"] == cols

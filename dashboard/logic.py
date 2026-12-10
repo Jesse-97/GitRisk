@@ -5,7 +5,7 @@ import pandas as pd
 
 from features.build import GitError, compute_pair_features, resolve, run, update_history
 from gitrisk.index import index_dir, load_saved
-from miner.replay import ReplayError, git, replay
+from miner.replay import ReplayError, git, merge_base, replay
 
 COLS = ["file", "past_conflicts", "past_overlaps", "rate"]
 STATUS_ORDER = ["Conflict now", "At risk", "OK"]
@@ -19,10 +19,11 @@ def load_index(gd):
     return meta, features
 
 
-def repo_from_argv(argv):
+def app_args(argv):
     p = argparse.ArgumentParser(add_help=False)
     p.add_argument("--repo")
-    return p.parse_known_args(argv)[0].repo
+    p.add_argument("--base")
+    return p.parse_known_args(argv)[0]
 
 
 def list_branches(gd):
@@ -168,3 +169,17 @@ def last_changed_by(repo, merge_base, base, files):
         res = git(repo, "log", "-1", "--format=%an", f"{merge_base}..{base}", "--", f)
         out[f] = res.stdout.strip() or "no changes since divergence"
     return out
+
+
+def check_pair(gd, base, head, history, models, authors=10):
+    p1, p2 = resolve(gd, base, head)
+    mb = merge_base(gd, p1, p2)
+    feats = compute_pair_features(gd, p1, p2, history, base=mb)
+    conflicted, files = replay(gd, p1, p2)
+    table = file_table(feats["overlap_files"], history)
+    changed = last_changed_by(gd, mb, p1, table["file"].head(authors))
+    table["last_changed_by"] = table["file"].map(changed).fillna("")
+    early, full = (float(score(models[k], feats)[0]) for k in ("early", "full"))
+    return dict(base=base, head=head, feats=feats, conflicted=conflicted, files=files, table=table,
+                early=early, full=full, status=status(conflicted, early),
+                recommendations=recommendations(conflicted, files, early))

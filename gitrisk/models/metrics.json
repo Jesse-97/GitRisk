@@ -1,0 +1,40 @@
+{
+  "test": {
+    "merges": 600,
+    "from": "2026-03-09",
+    "to": "2026-10-06",
+    "conflict_rate": 0.11
+  },
+  "models": {
+    "rule_files": {
+      "PR-AUC": 0.162,
+      "precision": 0.162,
+      "recall": 1.0,
+      "F1": 0.278
+    },
+    "rule_hunks": {
+      "PR-AUC": 0.6,
+      "precision": 0.607,
+      "recall": 0.985,
+      "F1": 0.751
+    },
+    "logreg_full": {
+      "PR-AUC": 0.378,
+      "precision": 0.278,
+      "recall": 0.788,
+      "F1": 0.411
+    },
+    "lgbm_full": {
+      "PR-AUC": 0.866,
+      "precision": 0.698,
+      "recall": 0.909,
+      "F1": 0.789
+    },
+    "lgbm_early": {
+      "PR-AUC": 0.395,
+      "precision": 0.312,
+      "recall": 0.364,
+      "F1": 0.336
+    }
+  }
+}

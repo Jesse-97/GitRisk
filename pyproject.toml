@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gitrisk"
-version = "0.1.0"
+version = "0.2.0"
 description = "Predict merge conflict risk for the branches of any git repo."
 requires-python = ">=3.11"
 dependencies = [
@@ -15,6 +15,7 @@ dependencies = [
     "streamlit",
     "joblib",
     "matplotlib",
+    "rich>=13",
 ]
 
 [project.scripts]
@@ -24,7 +25,7 @@ gitrisk = "gitrisk.cli:main"
 packages = ["miner", "features", "model", "dashboard", "gitrisk"]
 
 [tool.setuptools.package-data]
-gitrisk = ["models/*.joblib"]
+gitrisk = ["models/*.joblib", "models/*.json"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

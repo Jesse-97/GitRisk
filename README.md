@@ -30,13 +30,28 @@ Uninstall with `pipx uninstall gitrisk`.
 
 From inside any git repo (bare or normal clone):
 
-| command | what it does |
+| command | what it prints |
 |---|---|
-| `gitrisk` | index the repo's merges, then open the dashboard in your browser |
-| `gitrisk radar [--base main]` | print a risk table for every branch, no browser |
-| `gitrisk index` | build or refresh the index only |
+| `gitrisk` (same as `gitrisk run`) | index status, the branch radar and the top 5 conflict hotspots, then a link to the optional dashboard at the bottom. The dashboard keeps running until you press Ctrl+C |
+| `gitrisk radar` | index status and the branch radar, then exits |
+| `gitrisk check <branch>` | one branch in detail: status, risk, ahead/behind, files changed on both sides with their conflict history and who last changed them on the base, and a next step |
+| `gitrisk index` | builds or refreshes the index, then shows the top 10 conflict hotspots |
+| `gitrisk --version` | installed version |
+| `gitrisk <command> -h` | help for a command |
 
-Options: `--fetch` (fetch all remotes first), `--limit N` (merges to index, default 500), `--reindex` (rebuild from scratch). The first run on a big repo takes a while; later runs only replay new merges. The index lives in `.git/gitrisk/`.
+Every command takes an optional repo path as its last argument (default: the current directory), e.g. `gitrisk check feature ../other-repo`.
+
+| flag | commands | meaning |
+|---|---|---|
+| `--base B` | run, radar, check | branch to merge into. Default: `main`/`master`, or `origin/main`/`origin/master` when your local copy is behind |
+| `--open` | run | also open the dashboard in your browser |
+| `--no-dashboard` | run | print the summary and exit without starting the dashboard |
+| `--fetch` | all | `git fetch --all --prune` first, so remote branches are up to date |
+| `--limit N` | all | how many recent merges to index (default 500). The index only grows |
+| `--reindex` | all | rebuild the index from scratch |
+| `--workers N` | all | parallel git processes (default 8) |
+
+The first run on a big repo takes a while; later runs only replay new merges. The index lives in `.git/gitrisk/`.
 
 Shallow clones aren't supported (`git fetch --unshallow` first). Repos that only squash or rebase have no merge history, so scores rely on the current diff alone.
 
@@ -50,9 +65,15 @@ Base = the branch being merged into (side 1); head = the incoming branch (side 2
 | **At risk** | merges cleanly today, but the early model scores it ≥ 0.5 because the files in flight tend to conflict |
 | **OK** | clean dry run and low risk |
 
-Risk scores are model ranking scores between 0 and 1, not calibrated probabilities.
+**Risk** is the early-warning model's score between 0 and 1. It ranks branches by risk; it is not a calibrated probability.
 
-Dashboard tabs: **Branch radar** (the table above), **Predict** (score any base/head pair, with overlap files and who last changed them), **Hotspots** (files with the most past conflicts in this repo), plus **Held-out merges** and **Results** (the git/git evaluation; these two need a clone of this repo with its `data/` folder).
+Dashboard tabs:
+- **Branch radar**: the same table as the terminal, filled in as soon as the page opens. Pick another base or click Rescan.
+- **Check a branch**: the browser version of `gitrisk check`. You can also type any ref or commit.
+- **Hotspots**: the files with the most past conflicts in this repo.
+- **About the model**: what the scores mean, and the model's test results.
+
+The sidebar lets you switch repos and update the index.
 
 ## How it works
 
@@ -91,7 +112,7 @@ Full report and feature importances: [`reports/metrics.md`](reports/metrics.md).
 | `miner/` | merge listing and `merge-tree` replay (labels) |
 | `features/` | per-merge feature extraction |
 | `model/` | training, evaluation, report |
-| `gitrisk/` | CLI, per-repo index, bundled models (`gitrisk/models/*.joblib`) |
+| `gitrisk/` | CLI, per-repo index, bundled models and their test metrics (`gitrisk/models/`) |
 | `dashboard/` | Streamlit app and radar logic |
 | `reports/` | metrics and feature importance plots |
 | `tests/` | pytest suite on small synthetic repos |

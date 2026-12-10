@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 
 import joblib
@@ -153,7 +154,17 @@ def train(df, reports="reports", models=MODELS_DIR):
                         os.path.join(reports, f"importance_{name}.png"))
 
     print(write_report(os.path.join(reports, "metrics.md"), tr, te, results))
+    write_metrics(os.path.join(models, "metrics.json"), te, results)
     return results
+
+
+def write_metrics(path, test, results):
+    data = {"test": {"merges": len(test), "from": f"{test.commit_date.min():%Y-%m-%d}",
+                     "to": f"{test.commit_date.max():%Y-%m-%d}", "conflict_rate": round(test.conflicted.mean(), 3)},
+            "models": {name: {k: round(float(r[k]), 3) for k in ("PR-AUC", "precision", "recall", "F1")}
+                       for name, r in results.items()}}
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
 
 
 def main(argv=None):

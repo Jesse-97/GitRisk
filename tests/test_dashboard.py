@@ -3,8 +3,8 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from dashboard.logic import (build_history, dedupe, default_base, file_table, last_changed_by, list_branches,
-                             radar, recommendations)
+from dashboard.logic import (build_history, check_pair, dedupe, default_base, file_table, last_changed_by,
+                             list_branches, radar, recommendations)
 from gitutil import commit_file, head, init_repo, run
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -131,9 +131,24 @@ def test_radar(radar_repo):
     assert truncated == 0
 
 
-@pytest.mark.skipif(not (ROOT / "data/features.parquet").exists(), reason="needs mined data")
-def test_app_loads():
+def test_check_pair(radar_repo):
+    gd = str(radar_repo / ".git")
+    models = {"early": bundle({1: 0.2, 2: 0.7}), "full": bundle({1: 0.1, 2: 0.9})}
+    r = check_pair(gd, "main", "origin/conflicting", {"a.txt": [2, 4]}, models)
+    assert (r["status"], r["conflicted"], r["files"]) == ("Conflict now", True, ["a.txt"])
+    assert r["table"].loc[0, ["file", "past_conflicts", "rate"]].tolist() == ["a.txt", 2, 0.5]
+    assert r["table"].loc[0, "last_changed_by"] == "t"
+    assert r["recommendations"] == ["Merge base into head now; conflicts in: a.txt"]
+    assert check_pair(gd, "main", "risky", {}, models)["status"] == "At risk"
+
+
+def test_app_loads(radar_repo):
     from streamlit.testing.v1 import AppTest
-    at = AppTest.from_file(str(ROOT / "dashboard/app.py"), default_timeout=120).run()
+    at = AppTest.from_file(str(ROOT / "dashboard/app.py"), default_timeout=120)
+    at.session_state["repo"] = str(radar_repo)
+    at.run()
     assert not at.exception
-    assert [t.label for t in at.tabs] == ["Branch radar", "Predict", "Held-out merges", "Results", "Hotspots"]
+    assert [t.label for t in at.tabs] == ["Branch radar", "Check a branch", "Hotspots", "About the model"]
+    assert at.title[0].value == "clone"
+    assert {m.label: m.value for m in at.metric}["Conflict now"] == "1"
+    assert list(at.dataframe[0].value["branch"])[0] == "origin/conflicting"
