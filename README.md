@@ -1,4 +1,4 @@
-# gitrisk
+# GitRisk
 
 Predict merge conflict risk for the branches of any git repo. `gitrisk` replays the repo's past merges to learn which files tend to conflict, then scores every branch against your base branch with a LightGBM model trained on git/git.
 
